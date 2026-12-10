@@ -72,10 +72,25 @@ function Enable-ServiceIfPresent {
     }
 
     if ($svc.StartType -ne "Automatic") {
-        Set-Service -Name $Name -StartupType Automatic
+        try {
+            Set-Service -Name $Name -StartupType Automatic
+        } catch {
+            $svcRegPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$Name"
+            if (Test-Path $svcRegPath) {
+                Set-ItemProperty -Path $svcRegPath -Name "Start" -Value 2 -Type DWord
+                Write-Host "    [!] Set '$Name' startup to Automatic via registry (reboot required if service is stopped)." -ForegroundColor Yellow
+            }
+        }
     }
-    if ($svc.Status -ne "Running") {
-        Start-Service -Name $Name
+
+    $svc = Get-Service -Name $Name
+    if ($svc -and $svc.Status -ne "Running") {
+        try {
+            Start-Service -Name $Name
+        } catch {
+            Write-Host "    [!] Could not start '$Name' right now ($($_.Exception.Message)). Reboot may be required." -ForegroundColor Yellow
+            return $false
+        }
     }
     return $true
 }
@@ -372,16 +387,29 @@ if (Confirm-Action "`nSet logon legal notice?" "Y") {
 }
 
 if (Confirm-Action "`nEnable Windows Firewall?" "Y") {
-    Enable-ServiceIfPresent -Name "mpssvc" | Out-Null
-    Set-NetFirewallProfile `
-        -Profile Domain, Private, Public `
-        -Enabled True `
-        -DefaultInboundAction Block `
-        -DefaultOutboundAction Allow `
-        -LogAllowed True `
-        -LogBlocked True `
-        -LogMaxSizeKilobytes 16384
-    Write-Host "Windows Firewall enabled."
+    Enable-ServiceIfPresent -Name "BFE" | Out-Null
+    $fwRunning = Enable-ServiceIfPresent -Name "mpssvc"
+    try {
+        Set-NetFirewallProfile `
+            -Profile Domain, Private, Public `
+            -Enabled True `
+            -DefaultInboundAction Block `
+            -DefaultOutboundAction Allow `
+            -LogAllowed True `
+            -LogBlocked True `
+            -LogMaxSizeKilobytes 16384
+        Write-Host "Windows Firewall enabled."
+    } catch {
+        Write-Host "    [!] Set-NetFirewallProfile failed ($($_.Exception.Message)). Applying firewall policy via registry..." -ForegroundColor Yellow
+        $fwBase = "HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy"
+        foreach ($prof in @("DomainProfile", "StandardProfile", "PublicProfile")) {
+            $profPath = Join-Path $fwBase $prof
+            Set-RegistryValue -Path $profPath -Name "EnableFirewall" -Value 1
+            Set-RegistryValue -Path $profPath -Name "DefaultInboundAction" -Value 1
+            Set-RegistryValue -Path $profPath -Name "DefaultOutboundAction" -Value 0
+        }
+        Write-Host "    [!] Firewall registry settings applied. Reboot the machine so Windows Defender Firewall (mpssvc) starts." -ForegroundColor Yellow
+    }
 } else {
     Write-Host "Skipped Windows Firewall."
 }
@@ -417,7 +445,11 @@ if (Confirm-Action "`nEnable Defender and SmartScreen?" "Y") {
         SubmitSamplesConsent          = "SendSafeSamples"
         EnableNetworkProtection       = "Enabled"
     }
-    Set-MpPreference @mpParams
+    try {
+        Set-MpPreference @mpParams
+    } catch {
+        Write-Host "    [!] Set-MpPreference failed ($($_.Exception.Message)). Registry policies were applied; reboot if Defender service was disabled." -ForegroundColor Yellow
+    }
 
     Set-RegistryValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" -Name "EnableSmartScreen" -Value 1
     Set-RegistryValue -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System" -Name "ShellSmartScreenLevel" -Value "Block" -Type String
@@ -440,7 +472,11 @@ if (Confirm-Action "`nEnable Automatic Updates?" "Y") {
 
 if (Confirm-Action "`nDisable Remote Desktop?" "Y") {
     Set-RegistryValue -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" -Name "fDenyTSConnections" -Value 1
-    Get-NetFirewallRule | Where-Object { $_.DisplayGroup -eq "Remote Desktop" } | Disable-NetFirewallRule
+    try {
+        Get-NetFirewallRule | Where-Object { $_.DisplayGroup -eq "Remote Desktop" } | Disable-NetFirewallRule
+    } catch {
+        Write-Host "    [!] Could not disable Remote Desktop firewall rules (Firewall service not running yet)." -ForegroundColor Yellow
+    }
     foreach ($svcName in @("TermService", "UmRdpService", "SessionEnv")) {
         Disable-ServiceIfPresent -Name $svcName | Out-Null
     }
@@ -470,7 +506,11 @@ if (Confirm-Action "`nDisable Remote Assistance?" "Y") {
     $raPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance"
     Set-RegistryValue -Path $raPath -Name "fAllowToGetHelp" -Value 0
     Set-RegistryValue -Path $raPath -Name "fAllowFullControl" -Value 0
-    Get-NetFirewallRule | Where-Object { $_.DisplayGroup -eq "Remote Assistance" } | Disable-NetFirewallRule
+    try {
+        Get-NetFirewallRule | Where-Object { $_.DisplayGroup -eq "Remote Assistance" } | Disable-NetFirewallRule
+    } catch {
+        Write-Host "    [!] Could not disable Remote Assistance firewall rules (Firewall service not running yet)." -ForegroundColor Yellow
+    }
     Write-Host "Remote Assistance disabled."
 } else {
     Write-Host "Skipped Remote Assistance."
@@ -481,7 +521,7 @@ if (Confirm-Action "`nDisable SMBv1?" "Y") {
     Get-WindowsOptionalFeature -Online |
         Where-Object { $_.FeatureName -eq "SMB1Protocol" -and $_.State -eq "Enabled" } |
         Disable-WindowsOptionalFeature -Online -NoRestart | Out-Null
-    if ($isServer) {
+    if ($isServer -and (Get-Command Get-WindowsFeature)) {
         Get-WindowsFeature -Name "FS-SMB1" | Where-Object { $_.Installed } | Uninstall-WindowsFeature | Out-Null
     }
     Write-Host "SMBv1 disabled."
