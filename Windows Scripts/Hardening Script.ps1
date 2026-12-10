@@ -130,8 +130,10 @@ if (Confirm-Action "`nAudit users and apply password policies?" "Y") {
 
         foreach ($user in $localUsers) {
             if ($AllUsers -notcontains $user.Name) {
-                Write-Host "Removing unauthorized user: $($user.Name)"
-                Remove-LocalUser -Name $user.Name
+                if (Confirm-Action "Remove unauthorized user: $($user.Name)?" "Y") {
+                    Remove-LocalUser -Name $user.Name
+                    Write-Host "Removed user: $($user.Name)"
+                }
             }
         }
 
@@ -211,7 +213,10 @@ ClearTextPassword = 0
 }
 
 if (Confirm-Action "`nDisable Guest account?" "Y") {
-    Disable-LocalUser -Name "Guest"
+    $Computer = [ADSI]"WinNT://$env:COMPUTERNAME"
+    $User = $Computer.Children.Find("Guest", "user")
+    $User.UserFlags = $User.UserFlags.Value -bor 2
+    $User.SetInfo()
     Write-Host "Guest account disabled."
 } else {
     Write-Host "Skipped Guest account."
@@ -221,7 +226,10 @@ if (Confirm-Action "`nDisable Administrator account?" "Y") {
     if ($env:USERNAME -eq "Administrator") {
         Write-Warning "Currently logged in as Administrator; skipping disable."
     } else {
-        Disable-LocalUser -Name "Administrator"
+        $Computer = [ADSI]"WinNT://$env:COMPUTERNAME"
+        $User = $Computer.Children.Find("Administrator", "user")
+        $User.UserFlags = $User.UserFlags.Value -bor 2
+        $User.SetInfo()
         Write-Host "Administrator account disabled."
     }
 } else {
@@ -354,7 +362,7 @@ if (Confirm-Action "`nDisable AutoRun, MS accounts, and clear pagefile?" "Y") {
     Write-Host "Skipped AutoRun/account/pagefile settings."
 }
 
-if (Confirm-Action "`nSet logon legal notice?" "N") {
+if (Confirm-Action "`nSet logon legal notice?" "Y") {
     $polPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
     Set-RegistryValue -Path $polPath -Name "LegalNoticeCaption" -Value "Authorized Access Only" -Type String
     Set-RegistryValue -Path $polPath -Name "LegalNoticeText" -Value "This system is for authorized use only. All activity is monitored and logged." -Type String
@@ -533,7 +541,7 @@ if (Confirm-Action "`nAudit SMB shares?" "Y") {
     if ($customShares) {
         foreach ($share in $customShares) {
             Write-Host "Share '$($share.Name)' -> '$($share.Path)'" -ForegroundColor DarkCyan
-            if (Confirm-Action "`nRemove share '$($share.Name)'?" "N") {
+            if (Confirm-Action "`nRemove share '$($share.Name)'?" "Y") {
                 Remove-SmbShare -Name $share.Name -Force
                 Write-Host "Removed share '$($share.Name)'."
             }
@@ -827,7 +835,7 @@ if (Confirm-Action "`nCheck hosts file?" "Y") {
         if ($customHosts) {
             Write-Warning "Non-standard entries found in hosts file:"
             $customHosts | ForEach-Object { Write-Host "  $_" }
-            if (Confirm-Action "`nReset hosts file?" "N") {
+            if (Confirm-Action "`nReset hosts file?" "Y") {
                 @"
 # Copyright (c) 1993-2009 Microsoft Corp.
 #
